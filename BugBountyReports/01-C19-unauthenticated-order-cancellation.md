@@ -1,5 +1,13 @@
 # Unauthenticated cancellation of a victim's pending order (missing ownership check on payment-return controller)
 
+> **OUT OF SCOPE for bounty.** The security team does not accept findings whose
+> reproduction requires knowledge of the **victim's** `payment_intent` (`pi_`) or
+> `setup_intent` (`seti_`) id — there is no proven in-app enumeration of these ids, so they
+> fall outside the accepted remote-attacker model. This report is gated on exactly that
+> prerequisite, so it is **not bounty-eligible**. Retained for completeness / vendor hardening
+> only. (The code defect — missing ownership binding in `Controller/Payment/Index.php` — is
+> still real and worth fixing.)
+
 | | |
 |---|---|
 | **Severity** | Medium |

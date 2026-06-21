@@ -50,7 +50,7 @@ A remote attacker with no DB access cannot obtain that secret. So under this thr
 
 | ID | Title | Live result | Triage verdict | Report |
 |---|---|---|---|---|
-| **C19** | Unauthenticated cancellation of a victim's pending order | CONFIRMED (impact) | **KEEP** | [01](01-C19-unauthenticated-order-cancellation.md) |
+| C19 | Unauthenticated cancellation of a victim's pending order | CONFIRMED (impact) | **DROP** (needs victim `pi_`/`seti_`) | [01](01-C19-unauthenticated-order-cancellation.md) |
 | **C5** | Digital-goods tax underpayment via asserted destination | CONFIRMED (impact) | **KEEP** | [02](02-C5-digital-goods-tax-underpayment.md) |
 | **C20** | Cross-customer order-id disclosure via `deleteStripePaymentMethod` | CONFIRMED (impact) | **KEEP** | [03](03-C20-cross-customer-order-id-disclosure.md) |
 | C1 | Forge `charge.succeeded` → mark unpaid order paid | CONFIRMED via C4 | DOWNGRADE | see [04](04-CONDITIONAL-webhook-signature-fail-open.md) |
@@ -63,15 +63,19 @@ A remote attacker with no DB access cannot obtain that secret. So under this thr
 
 ## What is worth submitting
 
-1. **[C19 — Unauthenticated order cancellation](01-C19-unauthenticated-order-cancellation.md)** — **Medium.**
-   Remote precondition: the victim's pending `payment_intent` (`pi_`) / `setup_intent` (`seti_`) id.
-   Network-only attack; no auth, no cookies.
-2. **[C5 — Digital-goods tax underpayment](02-C5-digital-goods-tax-underpayment.md)** — **Low/Medium.**
+1. **[C5 — Digital-goods tax underpayment](02-C5-digital-goods-tax-underpayment.md)** — **Low/Medium.**
    Remote precondition: Stripe Tax enabled + a taxable virtual/digital product. Ordinary
    guest checkout/GraphQL; attacker declares a zero-tax billing destination.
-3. **[C20 — Cross-customer order-id disclosure](03-C20-cross-customer-order-id-disclosure.md)** — **Low.**
+2. **[C20 — Cross-customer order-id disclosure](03-C20-cross-customer-order-id-disclosure.md)** — **Low.**
    Remote precondition: a logged-in attacker who knows a *foreign* `pm_` used on an in-process
    order. Conditional oracle, not mass-exploitable.
+
+> **Dropped by security-team rule:** **[C19 — Unauthenticated order cancellation](01-C19-unauthenticated-order-cancellation.md)**
+> previously led this list, but its only remote precondition is the **victim's** pending
+> `payment_intent` (`pi_`) / `setup_intent` (`seti_`) id. The security team does **not** accept
+> findings that require a victim's `pi_`/`seti_` (no proven in-app enumeration → outside the
+> accepted attacker model), so C19 is **not bounty-eligible**. The underlying missing-ownership
+> code defect is still valid as vendor hardening.
 
 Plus, vendor-facing and config-dependent:
 
