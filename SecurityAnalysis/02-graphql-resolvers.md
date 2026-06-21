@@ -54,7 +54,7 @@ else if ($this->customerSession->isLoggedIn())
 | GetRequiresAction | query `getRequiresAction` | NO auth in resolver | Quote/session-scoped | No client IDs | returns client_secret |
 | ModuleConfiguration | query `getStripeConfiguration` | NO (public config) | N/A | No client IDs | info exposure (pk) |
 | GetStripeECEConfiguration | query `getStripeECEConfiguration` | NO auth in resolver | N/A | No client IDs; `location` whitelisted to 3 values | NO |
-| GetECEParams | query `getECEParams` | NO auth in resolver | N/A (quote/product-scoped) | No Stripe IDs; `location`,`productId`,`attribute` | price/product influence |
+| GetECEParams | **mutation** `getECEParams` | NO auth in resolver | N/A (quote/product-scoped) | No Stripe IDs; `location`,`productId`,`attribute` | price/product influence |
 | AddToCart | mutation `addToCart` | NO auth in resolver | N/A (quote-scoped) | No Stripe IDs; `params` JSON `json_decode`'d, `shipping_id` | cart manipulation |
 | ECEShippingAddressChanged | mutation `eceShippingAddressChanged` | NO auth in resolver | N/A | No Stripe IDs; `newAddress` array, `location` | address/price influence |
 | ECEShippingRateChanged | mutation `eceShippingRateChanged` | NO auth in resolver | N/A | No Stripe IDs; `address` array, `shippingMethodId` | shipping/price influence |
@@ -187,7 +187,7 @@ GAP TO FLAG (highest-interest item in this domain): the `payment_method` argumen
 
 ## 7. GetECEParams.php
 
-- Query `getECEParams(input: ECEParamsRequest!): ECEParams`. Input (schema.graphqls:39-42): `location: String!`, `productId: String`. Resolver (lines 20-48) also reads an undeclared `attribute` key (line 37) — not in the schema, so unreachable from a schema-validated request, but the code path exists.
+- **Mutation** `getECEParams(input: ECEParamsRequest!): ECEParams` (declared under `type Mutation`, schema.graphqls:194-200 — corrected from "Query"). Input (schema.graphqls:39-42): `location: String!`, `productId: String`. Resolver (lines 20-48) also reads an undeclared `attribute` key (line 37) — not in the schema, so unreachable from a schema-validated request, but the code path exists.
 - Requires `location` non-empty. `productId`/`attribute` passed raw to `Service::ece_params($location, $productId, $attribute)`. No auth in resolver. `productId` is client-controlled and used to build the express-checkout amount/line-items — price/product-influence surface (a real cart/quote is built downstream). No Stripe IDs accepted. Returns `elementOptions.amount`, `lineItems`, etc. — amounts originate server-side from the product/quote.
 
 ## 8. AddToCart.php

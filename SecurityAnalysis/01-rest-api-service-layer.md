@@ -42,7 +42,7 @@ So for guests, the binding between an HTTP request and a Stripe customer is the 
 | 3 | `place_order` | POST | `place_order` | None beyond session; guest path explicitly allowed | **Yes — heavy.** Client supplies billing/shipping address, shipping-rate id, `confirmationToken`. Amount server-recomputed via `collectTotals()` | No quote id, but **address/shipping/token injection** + order placement |
 | 4 | `addtocart` | POST | `addtocart` | None (session quote) | **Yes** — client supplies `product`, `qty`, `super_group`, `super_attribute`, `related_product` | Arbitrary product id add; no per-product ACL beyond catalog visibility |
 | 5 | `ece_params` | POST | `ece_params` | None | Reads prices for a `productId` (read-only) | Product price disclosure only |
-| 6 | `get_future_subscriptions` | POST | `get_future_subscriptions` | None (session quote) | Client supplies billing/shipping/shippingMethod → mutates + **saves** own quote | No |
+| 6 | `get_future_subscriptions` | POST | `get_future_subscriptions` | None (session quote) | Client supplies billing/shipping/shippingMethod → mutates own quote; **saves only when `billingAddress` is non-empty** (`:552-556`) | No |
 | 7 | `get_checkout_payment_methods` | POST | `get_checkout_payment_methods` | None (session quote) | Client supplies billing/shipping/**couponCode** → mutates + **saves** own quote | No (own quote), but coupon set here |
 | 8 | `get_checkout_session_id` | GET | `get_checkout_session_id` | Session quote / last-order matching | No | No (matched to session) |
 | 9 | `get_checkout_session_url` | GET | `get_checkout_session_url` | Same as #8 | No | No |
@@ -52,9 +52,9 @@ So for guests, the binding between an HTTP request and a Stripe customer is the 
 | 13 | `delete_payment_method` | POST | `delete_payment_method` | **Yes** — `isLoggedIn()` + ownership in `verifyCanDeletePaymentMethod` | Client supplies `paymentMethodId` + `fingerprint` | Ownership enforced on detach; **`fingerprint` drives bulk delete** (see §13) |
 | 14 | `list_payment_methods` | GET | `list_payment_methods` | **Yes** — `isLoggedIn()` | No | No (own Stripe customer) |
 | 15 | `place_multishipping_order` | POST | `place_multishipping_order` | None beyond session quote | Places real orders + confirms PaymentIntent | No quote id (session); places order |
-| 16 | `finalize_multishipping_order` | POST | `finalize_multishipping_order` | None beyond session quote | Client supplies `error` string (used in emails/comments) | No quote id (session) |
+| 16 | `finalize_multishipping_order` | POST | `finalize_multishipping_order` | None beyond session quote | Client supplies `error` string (used in order comments + session errors; **no email on this path**) | No quote id (session) |
 | 17 | `get_stripe_configuration` | GET/POST | `getStripeConfiguration` | None | No | Exposes publishable key only (by design) |
-| 18 | `get_stripe_ece_configuration` | GET | `get_stripe_ece_configuration` | None | No | Config disclosure (see §18) |
+| 18 | `get_stripe_ece_configuration` | GET | `get_stripe_ece_configuration` | None | No | Publishable key only (no customerSession secret — see §18); the customerSession-secret risk is on `get_stripe_configuration` instead |
 | 19 | `get_installment_plans` | POST | `getInstallmentPlans` | None (session) | No | No (session) |
 | 20 | `get_requires_action` | GET | `get_requires_action` | Session last-order only | No | Returns a PaymentIntent **client_secret** (see §20) |
 | 21 | `get_upcoming_invoice` | GET | `get_upcoming_invoice` | Session subscription-update only | No | No (subscription id from session) |
@@ -333,8 +333,8 @@ Returns `{ redirect: <internal url> }` from `getFinalRedirectUrl($quoteId)`, or 
 Session quote (`:1109`). Calls `multishippingHelper->finalizeOrder($quote->getId(), $error)` — session quote id. Not an IDOR.
 
 ### Inputs
-- `$error` (client string): passed to `finalizeOrder` → if truthy, `onPaymentFailed($quote,$error)` which cancels the quote's orders and **embeds `$error` into order status comments and the customer "payment failed" email** (`Helper/Multishipping.php:261–313`). 
-  - **F-INJECT-16 (flag):** Client-controlled `$error` is reflected into order history comments and outbound email bodies. Potential stored-text / email-content injection (e.g. misleading failure reasons, header/format abuse depending on the email template). Limited to the session's own orders, but the email recipient is the customer on the order.
+- `$error` (client string): passed to `finalizeOrder` → if truthy, `onPaymentFailed($quote,$error)` which cancels the quote's orders and **embeds `$error` into order status comments and session error messages** (`Helper/Multishipping.php:288–313`). **Correction:** no customer "payment failed" email is sent on this finalize path — email sends occur only in `placeOrder()` exception handlers (`Helper/Multishipping.php:240`), not in `onPaymentFailed()`.
+  - **F-INJECT-16 (flag):** Client-controlled `$error` is reflected into order history comments and session error output. Potential stored-text injection (e.g. misleading failure reasons). Limited to the session's own orders.
 
 ### State changes
 Cancels/holds the session quote's orders; dispatches `checkout_submit_all_after`; returns server-built redirect or raw `{ error }`.
@@ -348,7 +348,8 @@ Cancels/holds the session quote's orders; dispatches `checkout_submit_all_after`
 
 ### `get_stripe_ece_configuration`
 `GET .../get_stripe_ece_configuration` → `get_stripe_ece_configuration($location)` (`:1312–1315`) → `initParams->geECEConfiguration($location)` (`Helper/InitParams.php:588+`). `$location` is client-controlled and selects config branch. Returns ECE wallet config (publishable key + options). 
-- **Flag for downstream:** `buildPaymentMethodsParams()` (used by *other* init flows, `InitParams.php:180–221`) creates a Stripe **`customerSession` client_secret** bound to the resolved Stripe customer and returns it (`:218`). Confirm whether the anonymous `geECEConfiguration` path reaches a customerSession-creating branch for a session-bound (possibly guest) customer; if so, an anonymous caller obtains a customer-session client secret for whatever Stripe customer the session resolves to. Worth tracing `geECEConfiguration` fully (line 588+) in the InitParams domain.
+- **Correction (verified):** the `geECEConfiguration` path does NOT reach the `customerSession`-creating branch — it returns `getStripeParams()` only (publishable key / locale / appInfo / options), `InitParams.php:588-601` → `:230-239`. So this endpoint does not leak a customerSession secret.
+- **Flag for downstream (relocated to the correct endpoint):** the customerSession client_secret risk is real but lives on the anonymous **`get_stripe_configuration`** endpoint (§ Module Configuration), not here. `getElementOptions()` can include `elementsOptions.customerSessionClientSecret` when `Config::hasCustomerSessionFeatures($quote)` is true (`Helper/InitParams.php:389-404`, gated by `Model/Config.php:810-818`), bound to whatever Stripe customer the session resolves to. An anonymous caller could obtain a customer-session client secret for the session's customer — trace this branch.
 
 ---
 
@@ -415,7 +416,7 @@ Returns invoice preview amounts/labels for the session's subscription-update flo
 | F-FINGERPRINT-13 | `delete_payment_method` | `fingerprint` drives bulk delete of own methods; fingerprint-less types deleted unconditionally | Low–Med |
 | F-INJECT-16 | `finalize_multishipping_order` | Client `error` string injected into order comments + customer email | Low–Med |
 | F-SECRET-20 | `get_requires_action` | Anonymous GET returns PaymentIntent `client_secret`; has state side effect (`restoreQuote`) | Med |
-| F-CONFIG-18 | `get_stripe_ece_configuration` | Possible anonymous exposure of a Stripe `customerSession` client_secret for session-bound customer (verify branch) | Med (trace) |
+| F-CONFIG-18 | `get_stripe_configuration` (NOT the ECE config endpoint) | Anonymous exposure of a Stripe `customerSession` client_secret via `elementsOptions.customerSessionClientSecret` when customer-session features enabled (`InitParams.php:389-404`) | Med (trace) |
 | F-IDOR-22 | `change_subscription_payment_method` | Subscription ownership checked, but `paymentMethodId` NOT verified to belong to the customer | Med |
 
 ### IDOR bottom line

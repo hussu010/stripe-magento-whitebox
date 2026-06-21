@@ -1,0 +1,1 @@
+{"id":"evt_c17_created_001","object":"event","type":"charge.dispute.created","livemode":false,"data":{"object":{"id":"dp_forged001","object":"dispute","charge":"ch_forged001","payment_intent":"pi_3Tke2yP8ho2HdONK1oIPuBM0","amount":4420,"currency":"usd","reason":"fraudulent","status":"needs_response","balance_transactions":[],"metadata":{"Order #":"000000003"}}}}

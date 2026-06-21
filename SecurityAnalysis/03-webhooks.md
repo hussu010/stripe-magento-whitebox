@@ -24,7 +24,7 @@
 
 Signature verification **EXISTS** and uses the official `\Stripe\Webhook::constructEvent()` HMAC check (`Helper/Webhooks.php:340`), BUT it is **conditional and fails open**. There are multiple ways the HTTP endpoint processes an event with NO cryptographic verification:
 
-1. **`webhook_origin_check` config flag OFF → verification is completely skipped** (no signature checked at all). `getWebhooksSigningSecrets()` returns `[]`, and `verifyWebhookSignature()` returns immediately without verifying. (`Config.php:490-494`, `Helper/Webhooks.php:322-324`)
+1. **`webhook_origin_check` config flag OFF → verification is completely skipped** (no signature checked at all). `getWebhooksSigningSecrets()` returns `[]`, and `verifyWebhookSignature()` returns immediately without verifying. (`Config.php:490-494`, `Helper/Webhooks.php:322-324`). **NB: this flag defaults to ON (`1`) in `etc/config.xml:36`** — it is not off by default. It becomes off only when an operator/CLI disables it (and developer mode then stops the hourly cron at `WebhooksConfigure.php:40` from re-enabling it). The more likely real-world fail-open trigger is condition #2 below.
 2. **No webhook rows / empty secrets in DB → verification skipped** even if the flag is on, because `getWebhooksSigningSecrets()` returns `[]` (`Config.php:497-505`).
 3. **CLI `process-event*` commands and the retry cron re-dispatch events with `$stdEvent` set, which bypasses `verifyWebhookSignature()` entirely** (`Helper/Webhooks.php:97-129` — the verification call at line 115 is only inside the `if (!$stdEvent)` branch).
 
@@ -81,7 +81,7 @@ Notes:
 
 ### 1.3 Where the signing secret is stored
 
-- Per-endpoint secret lives in the custom DB table behind `Model/Webhook.php` (resource `stripe_webhook_endpoints`), column `secret`. It is populated at endpoint creation from Stripe's response: `Model/Stripe/WebhookEndpoint.php:88` `"secret" => $this->getStripeObject()->secret`.
+- Per-endpoint secret lives in the custom DB table behind `Model/Webhook.php` (resource `stripe_webhooks`, `Model/ResourceModel/Webhook.php:16`; column `secret` at `db_schema.xml:42`). It is populated at endpoint creation from Stripe's response: `Model/Stripe/WebhookEndpoint.php:88` `"secret" => $this->getStripeObject()->secret`.
 - `Config::getWebhooksSigningSecrets()` (`Config.php:490-506`) collects `getSecret()` from every row returned by `webhookCollection->getAllWebhooks()`.
 - Gating flag: `payment/stripe_payments/webhook_origin_check` (`Config.php:492`). If falsy → returns `[]` → no verification.
 
@@ -94,7 +94,7 @@ Notes:
 ### 1.5 Can an attacker POST a forged event JSON to /stripe/webhooks and have it processed?
 
 **Yes, under any of these conditions:**
-- `webhook_origin_check` is off (default before configuration runs; or after a manual disable; or in developer mode), OR
+- `webhook_origin_check` is off (it defaults ON, so this means after a manual/CLI disable, with developer mode preventing the hourly re-enable cron), OR
 - No webhook row with a non-empty `secret` exists in the DB (e.g., before auto-configuration succeeds, or if the row was deleted as "outdated" — see `Model/Webhook.php:49-66` / `WebhooksSetup::cleanupOldWebhookEntries()`),
 
 then `getWebhooksSigningSecrets()` returns `[]`, `verifyWebhookSignature()` returns early, and the attacker-controlled JSON body flows directly into `eventManager->dispatch($eventType, ...)` (`Helper/Webhooks.php:153-158`) and into the full event-handler map (Section 4). The attacker fully controls `event['type']`, `event['data']['object']`, and all metadata.
@@ -143,7 +143,7 @@ When verification IS active and a valid secret exists, forged events are rejecte
 1. **Event ID is attacker-controlled when signatures are off.** Dedup keys on `event['id']`, which is part of the unverified JSON body. An attacker simply increments `evt_...` ids to defeat dedup entirely and replay the same effect N times with N distinct ids. Dedup provides NO protection in the fail-open scenario.
 2. **`processMoreThanOnce` bypasses dedup.** Set via:
    - `?dev` query param on the live HTTP request (`Helper/Webhooks.php:131-134`) → `processMoreThanOnce = true`. **This is reachable on the public endpoint** — appending `?dev=1` to `/stripe/webhooks` forces re-processing of an already-processed event id. (When signatures are ON this still requires a validly-signed body, but it defeats the idempotency guarantee for any captured-and-replayed legitimate event within the signature time tolerance.)
-   - CLI `--force` (`ProcessEventCommand.php:59-66`), and unconditionally in `process-events-range` / `process-events-date-range` (they call `dispatchEvent($event)` with the event object → `$stdEvent` branch, no dedup error surfaced because reprocessing path).
+   - CLI `--force` (`ProcessEventCommand.php:59-66`). **Correction:** `process-events-range` / `process-events-date-range` do NOT force reprocessing — they call `dispatchEvent($event)` without the second `$processMoreThanOnce` argument (`ProcessEventsRangeCommand.php:71`, `ProcessEventsDateRangeCommand.php:72`), so normal dedup still applies. They do still bypass the signature check (`$stdEvent` branch), but they fetch authentic events from Stripe by id.
 3. **Idempotency at the action layer is partial.** Several handlers guard against double state changes with business checks rather than event-id dedup:
    - `ChargeSucceeded::onTransaction()` skips if a matching server-side transaction id already recorded (`ChargeSucceeded.php:235-250`), and `invoiceOrder()` checks amounts; but `addTransaction` / `addStatusToHistory` can still append duplicate comments/transactions in some paths.
    - `ChargeRefunded::process()` blocks a second credit memo via `if ($order->hasCreditmemos())` (`ChargeRefunded.php:118-124`) and exact-amount comparison — so a literal duplicate refund event won't double-refund, but only because of order-state checks, not event dedup. With attacker-chosen distinct event ids + crafted object, the amount/credit-memo guards are the real defense.
@@ -258,7 +258,7 @@ It then re-runs `ChargeSucceeded::process()` on the (Stripe-updated) charge (`Mi
 These do not touch the public endpoint but process events with NO signature verification and are worth noting for completeness / insider or chained scenarios:
 
 - `Commands/Webhooks/ProcessEventCommand.php:41-73` — fetches event from Stripe by id (`WebhookEvent` helper `getEvent()`, authentic) and dispatches with `$stdEvent` set (no signature check). `--force` sets `processMoreThanOnce` → bypasses dedup.
-- `ProcessEventsRangeCommand.php` / `ProcessEventsDateRangeCommand.php` — bulk dispatch of events fetched from Stripe; both call `dispatchEvent($event)` (no signature check; dedup still applies unless reprocessing).
+- `ProcessEventsRangeCommand.php` / `ProcessEventsDateRangeCommand.php` — bulk dispatch of events fetched from Stripe; both call `dispatchEvent($event)` with no `$processMoreThanOnce` arg, so signature is bypassed but **dedup still applies** (events are authentic, fetched by id).
 - `Cron/RetryFailedWebhookEvents.php:18-40` — re-runs failed stored events via `WebhookEvent::process()` (`Model/WebhookEvent.php:140-168`), which **re-fetches the event from Stripe by id** before dispatching. Because it re-fetches from Stripe (`events->retrieve`), the replayed event content is authentic — this is the safe pattern. It searches for the right Stripe account via `findStripeClientByOrder()` / `findEventAcrossAllAccounts()` (lines 214-263).
 - `Helper/WebhookEvent.php::getEvent()/initStripeClientForEventID()` (lines 66-109) re-fetch events from Stripe across all configured store accounts — authentic source, but iterates **all** accounts (cross-account fetch).
 
@@ -268,7 +268,7 @@ The CLI `process-event` path is the safe analogue of the HTTP path because it pu
 
 ## 9. CONSOLIDATED TRUST ASSUMPTIONS & MISSING CHECKS (for the attack agent)
 
-1. **Fail-open signature verification.** `verifyWebhookSignature()` returns without verifying when `webhook_origin_check` is off OR no DB secret exists (`Helper/Webhooks.php:322-324`, `Config.php:490-505`). Default/first-run and developer-mode states are unverified.
+1. **Fail-open signature verification.** `verifyWebhookSignature()` returns without verifying when `webhook_origin_check` is off OR no DB secret exists (`Helper/Webhooks.php:322-324`, `Config.php:490-505`). The flag defaults ON, so the practical trigger is **first-run / pre-auto-config (no stored secret)** or an operator/CLI disable held open by developer mode.
 2. **`?dev` query param forces reprocessing** on the public endpoint, defeating idempotency (`Helper/Webhooks.php:131-134`).
 3. **Event id, event type, object, and all metadata are attacker-controlled** in the no-signature case; `getEventType()` string-builds the dispatch name so any handler can be reached, including types not in `EnabledEvents`.
 4. **`metadata['Order #']` is the primary order locator and is trusted verbatim** (`Helper/Webhooks.php:369-370`) → arbitrary order targeting.

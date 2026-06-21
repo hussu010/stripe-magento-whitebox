@@ -62,14 +62,14 @@ default                    : (int) round(amount * 100)
 - **Three-decimal note:** `(int) round($amount*100)*10` rounds to 2 decimals then scales — i.e. it truncates the third decimal's precision to 0 (always a multiple of 10 minor units). This is a known Stripe requirement, not obviously exploitable, but flag for completeness.
 - `magentoAmountToStripeAmount` returns `0` for non-numeric input (line 24-25); `createPaymentIntentFrom` rejects `amount <= 0` (`Model/PaymentIntent.php:175`), and `isInvalid` rejects `amount <= 0` (line 405).
 
-**TRUST:** No client-controllable rounding/multiplier. The only currency cross-checks are in `Convert::stripeAmountToOrderAmount/stripeAmountToQuoteAmount` (lines 65-79), which throw if Stripe currency ≠ order/quote currency.
+**TRUST:** No client-controllable rounding/multiplier. Currency cross-checks exist in `Convert::stripeAmountToOrderAmount/stripeAmountToQuoteAmount` (lines 65-79), which throw if Stripe currency ≠ order/quote currency. **Correction:** these are not the *only* currency checks — capture also re-checks the live Stripe charge currency against the order/base currency and throws on mismatch (`Helper/Generic.php:762-767`).
 
 ---
 
 ## 2. PaymentIntent reuse / binding
 
 ### 2.1 How a PI is bound
-- The local `stripe_payment_intents` row is keyed on **`quote_id`** and stores `pi_id`, `order_id`, `order_increment_id`, `customer_email`, `customer_id`, `pm_id` (`Model/PaymentIntent::updateModelFrom`, `Model/PaymentIntent.php:195-262`).
+- The local `stripe_payment_intents` row is **loaded/bound by `quote_id`** (an indexed column) and stores `pi_id`, `order_id`, `order_increment_id`, `customer_email`, `customer_id`, `pm_id` (`Model/PaymentIntent::updateModelFrom`, `Model/PaymentIntent.php:195-262`). (Precision: the table's actual primary key is `pi_id`, not `quote_id`; `quote_id` is the lookup index — `db_schema.xml:188`.)
 - `PaymentElement` is also loaded **by `quote_id`** (`Model/PaymentElement.php:116,335,358`). The PI id used for confirmation is read from this server-side row, **never from the client request**. `confirm()` operates on `$this->getPaymentIntent()` which is the PI loaded from the bound row (`Model/PaymentElement.php:346-349,441`).
 
 So the client cannot directly hand a chosen PI id to the confirm step — the server selects the PI bound to the quote.
@@ -215,6 +215,7 @@ Multishipping: `getMultishippingMetadata` sets `Cart #`, `Orders` (CSV of increm
 5. **Stripe Billing invoice refund** (`Model/Method/Invoice.php:186-235`) does not pre-check live refundable balance; relies on Stripe rejecting over-refunds.
 6. **Custom capture amount** (`Model/PaymentMethod.php:661-686`) is an admin-supplied POST value, honored only under overcapture; capped downstream by `maximum_amount_capturable`.
 7. Amount/currency for ordinary charges are **never client-supplied** — the integrity story for "pay less than the order" via tampered PI params is strong in the single-shipping card flow; weak points are at the quote-total layer (other domain) and in multishipping.
+8. **Return controller IDOR candidate (W24, surfaced in verification):** `Controller/Payment/Index.php:104-194` accepts client `payment_intent` / `setup_intent` request params, retrieves the Stripe object, loads `PaymentElement` by that id, and then acts on the **stored order increment id** with no obvious session/customer ownership check. It does validate the Stripe object's status before routing to success/error, but the lack of an owner check on the resolved order is worth a dedicated test (e.g., can another session's `pi_`/`seti_` drive a state transition or success page for an order the caller doesn't own?).
 
 ---
 
